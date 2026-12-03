@@ -16,6 +16,7 @@
       disable:
         - traefik
         - servicelb
+        - gateway-api-crd
       flannel-backend: "none"
       node-label:
         - bgp-node=true
