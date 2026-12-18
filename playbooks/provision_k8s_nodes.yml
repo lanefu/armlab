@@ -10,7 +10,7 @@
       ksmall:
         size: 25G
         smp: 2
-        memory: 2000
+        memory: 3072
       kmedium:
         size: 40G
         smp: 4
