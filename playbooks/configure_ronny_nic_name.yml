@@ -1,0 +1,29 @@
+---
+- hosts: ronny_nodes
+  become: true
+  tasks:
+    - name: Keep the onboard RTL8125 interface name stable
+      ansible.builtin.copy:
+        dest: /etc/systemd/network/10-ronny-ethernet.link
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Match]
+          Driver=r8169
+          Path=platform-a41000000.pcie-pci-0004:41:00.0
+
+          [Link]
+          Name=enP4p65s0
+
+    - name: Check whether the naming rule is in the current initramfs
+      ansible.builtin.shell: >-
+        lsinitramfs "/boot/initrd.img-{{ ansible_kernel }}" 2>/dev/null
+        | grep -q '10-ronny-ethernet.link'
+      register: ronny_nic_link_in_initramfs
+      changed_when: false
+      failed_when: false
+
+    - name: Refresh initramfs when it lacks the naming rule
+      ansible.builtin.command: update-initramfs -u -k {{ ansible_kernel }}
+      when: ronny_nic_link_in_initramfs.rc != 0
