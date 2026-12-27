@@ -22,6 +22,8 @@
         name:
           - libvirt-daemon-system
           - libvirt-clients
+          - python3-libvirt
+          - python3-lxml
           - libvirt-daemon-config-network
           - qemu-system-arm
           - qemu-utils
