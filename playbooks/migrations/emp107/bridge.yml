@@ -59,7 +59,7 @@
         ping -c 1 -W 2 {{ gateway }} >/dev/null
         echo "$nic"
         cat /proc/sys/kernel/random/boot_id
-        sshd -T | grep -Fxq "hostkey /etc/empire/ssh_host_ed25519_key"
+        sshd -T | grep -Fx -e "hostkey /etc/empire/ssh_host_ed25519_key" -e "HostKey /etc/empire/ssh_host_ed25519_key" >/dev/null
         cat /etc/empire/ssh_host_ed25519_key.pub
       args:
         executable: /bin/bash
