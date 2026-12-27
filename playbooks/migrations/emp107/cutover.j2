@@ -35,9 +35,19 @@ PY
 case "$1" in
     stage)
         systemctl is-active --quiet "$timer"
-        ip link add name bridge0 address {{ management_mac }} type bridge vlan_filtering 1 vlan_default_pvid 1
+        # Networkd must own creation. A pre-created bridge can leave the
+        # .netdev in EEXIST and prevent the uplink from ever joining.
+        install -D -m 0644 -t /run/systemd/network network/*bridge* network/*management*
+        networkctl reload
+        for attempt in {1..20}; do
+            if [[ -e /sys/class/net/bridge0.1 && -r /sys/class/net/bridge0/bridge/vlan_filtering ]]; then
+                break
+            fi
+            sleep 1
+        done
+        test -e /sys/class/net/bridge0.1
         test "$(cat /sys/class/net/bridge0/bridge/vlan_filtering)" = 1
-        install -D -m 0644 -t /run/systemd/network network/*
+        install -D -m 0644 -t /run/systemd/network network/*guest* network/*uplink*
         networkctl reload
         networkctl reconfigure "$uplink"
         ;;
