@@ -59,7 +59,8 @@
         ping -c 1 -W 2 {{ gateway }} >/dev/null
         echo "$nic"
         cat /proc/sys/kernel/random/boot_id
-        cat /etc/ssh/ssh_host_ed25519_key.pub
+        sshd -T | grep -Fxq "hostkey /etc/empire/ssh_host_ed25519_key"
+        cat /etc/empire/ssh_host_ed25519_key.pub
       args:
         executable: /bin/bash
       register: seed

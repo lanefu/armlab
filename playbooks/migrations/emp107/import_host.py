@@ -69,7 +69,9 @@ def preflight(host, uuid, manifest, verify_files):
             Path("/sys/class/net/bridge0/bridge/vlan_filtering").read_text().strip() == "1",
             "Complete bridge cutover first")
     require(Path("/dev/kvm").exists(), "KVM unavailable")
-    require("VERSION_CODENAME=sid" in Path("/etc/os-release").read_text(), "Expected Debian Sid")
+    release = Path("/etc/os-release").read_text()
+    require('VERSION_CODENAME=sid' in release or re.search(r'^PRETTY_NAME="lanefu [^"]+ sid"$', release, re.M),
+            "Expected the audited Sid image")
     # Native pwm-fan must be attached to at least one enabled thermal zone.
     # The archived vendor binary hardcodes a hwmon index and disables kernel thermal policy.
     fans = {p.parent.resolve() for p in Path("/sys/class/thermal").glob("cooling_device*/type")
@@ -91,10 +93,13 @@ def bind_storage():
         target = PERSISTENT / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.parent.chmod(0o755)
-        run("cp", "-a", "--sparse=always", str(origin), str(target))
+        # Archive stage and durable paths are on the same XFS filesystem.
+        # Move the verified bytes without allocating a second copy.
+        origin.rename(target)
         if relative == "qemu/nvram":
-            run("chown", "-R", "libvirt-qemu:libvirt-qemu", str(target))
+            run("chown", "-R", "libvirt-qemu:", str(target))
         live = Path("/var/lib/libvirt") / relative
+        live.mkdir(parents=True, exist_ok=True)
         require(live.is_dir() and not any(live.iterdir()), "Live libvirt directory is not empty")
     # Keep the exact historical firmware for restored domains; package firmware remains
     # available for new guests. Preserve its internal relative symlinks.
@@ -152,7 +157,7 @@ def import_guests(profile):
     for name, chain in profile["disks"].items():
         for path in chain:
             run("qemu-img", "check", "-q", path)
-            run("chown", "libvirt-qemu:libvirt-qemu", path)
+            run("chown", "libvirt-qemu:", path)
         require([entry["filename"] for entry in json.loads(run("qemu-img", "info", "--output=json",
                                                             "--backing-chain", chain[0]))] == chain,
                 "Unexpected restored backing chain")
@@ -211,7 +216,7 @@ def import_host(host, profile):
     keys.write_text("\n".join(dict.fromkeys(current + previous)) + "\n")
     keys.chmod(0o600)
     known_hosts = Path("/root/.ssh/known_hosts")
-    if not known_hosts.exists():
+    if not known_hosts.exists() and (STAGE / "root/.ssh/known_hosts").is_file():
         run("cp", "-a", str(STAGE / "root/.ssh/known_hosts"), str(known_hosts))
     run("systemctl", "enable", "--now", "cockpit.socket")
 
