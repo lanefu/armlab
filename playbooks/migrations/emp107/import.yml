@@ -36,6 +36,15 @@
         install_recommends: false
         policy_rc_d: 101
         state: present
+    - name: Check the installed root type
+      ansible.builtin.command: findmnt -n -o FSTYPE /
+      register: installed_root
+      changed_when: false
+    - name: Skip XFS maintenance on the Btrfs root while retaining XFS data coverage
+      ansible.builtin.systemd_service:
+        name: xfs_healer@-.service
+        enabled: false
+      when: installed_root.stdout == 'btrfs'
     - name: Install migration converter and import helper in the private stage
       ansible.builtin.copy:
         src: "{{ item }}"
