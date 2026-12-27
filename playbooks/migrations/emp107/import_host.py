@@ -236,6 +236,24 @@ def import_host(host, profile):
     restore_automation(host)
 
 
+def merge_authorizations(previous, seeded):
+    # Retain original options. A bare duplicate of a restricted key would
+    # grant the unrestricted login before SSH checks the restricted line.
+    entries = previous.copy()
+    existing = {word for line in previous if not line.lstrip().startswith("#")
+                for word in line.split()}
+    for line in seeded:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split()
+        require(len(fields) >= 2 and fields[0] in ("ssh-ed25519", "ssh-rsa"),
+                "Review unexpected seed key format")
+        if fields[1] not in existing:
+            entries.append(line)
+            existing.add(fields[1])
+    return entries
+
+
 def restore_automation(host):
     if host == "ronny-1":
         registry = STAGE / "var/lib/empire-control/routed-spot"
@@ -249,7 +267,7 @@ def restore_automation(host):
     keys = Path("/root/.ssh/authorized_keys")
     previous = (STAGE / "root/.ssh/authorized_keys").read_text().splitlines()
     current = keys.read_text().splitlines()
-    keys.write_text("\n".join(dict.fromkeys(current + previous)) + "\n")
+    keys.write_text("\n".join(merge_authorizations(previous, current)) + "\n")
     keys.chmod(0o600)
     known_hosts = Path("/root/.ssh/known_hosts")
     if not known_hosts.exists() and (STAGE / "root/.ssh/known_hosts").is_file():

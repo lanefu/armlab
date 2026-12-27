@@ -12,9 +12,15 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from playbooks.filter_plugins.router_lab import router_lab_access_ports
 from playbooks.migrations.emp107.convert import convert
+from playbooks.migrations.emp107.import_host import merge_authorizations
 
 
 class BridgeTests(unittest.TestCase):
+    def test_archive_key_options_survive_seed(self):
+        original = ["restrict ssh-ed25519 AAAAA worker"]
+        seed = ["ssh-ed25519 AAAAA seeded", "ssh-ed25519 BBBBB operator"]
+        self.assertEqual(merge_authorizations(original, seed), original + seed[1:])
+
     def test_router_lab_topologies(self):
         for topology in (root / "vars/router-labs").glob("*.yml"):
             for vm in yaml.safe_load(topology.read_text()).get("router_lab_vms", []):
