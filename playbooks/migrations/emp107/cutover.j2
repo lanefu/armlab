@@ -1,0 +1,75 @@
+#!/bin/bash
+# One fresh networkd host, no domains. The original netplan seed stays in place.
+set -euo pipefail
+cd /etc/emp107
+uplink={{ uplink | quote }}
+boot=$(cat /proc/sys/kernel/random/boot_id)
+timer=emp107-rescue.timer
+
+check_bridge() {
+    test "$(cat /sys/class/net/bridge0/bridge/vlan_filtering)" = 1
+    test "$(cat /sys/class/net/bridge0/bridge/default_pvid)" = 1
+    test "$(cat /sys/class/net/bridge0.1/address)" = "{{ management_mac }}"
+    test "$(cat /sys/class/net/"$uplink"/address)" = "{{ uplink_mac }}"
+    test -d "/sys/class/net/bridge0/brif/$uplink"
+    test -z "$(ip -4 -o addr show dev "$uplink")"
+    test -z "$(ip -4 -o addr show dev bridge0)"
+    ip -o -4 addr show dev bridge0.1 | grep -F ' inet {{ management_ip }}/24 '
+    ip -4 route show default | grep -F 'via {{ gateway }} dev bridge0.1 '
+    ping -I bridge0.1 -c 1 -W 2 {{ gateway }}
+    python3 - "$uplink" <<'PY'
+import json
+import subprocess
+import sys
+
+ports = json.loads(subprocess.check_output(["bridge", "-j", "vlan", "show"]))
+vlans = {p["ifname"]: {v["vlan"]: set(v.get("flags", [])) for v in p["vlans"]} for p in ports}
+print(vlans)
+if vlans.get("bridge0") != {1: set()} or vlans.get(sys.argv[1]) != {
+    1: {"PVID", "Egress Untagged"}, 1001: set(), 1004: set(), 1005: set()
+}:
+    sys.exit("unexpected host or uplink VLAN membership")
+PY
+}
+
+case "$1" in
+    stage)
+        systemctl is-active --quiet "$timer"
+        ip link add name bridge0 address {{ management_mac }} type bridge vlan_filtering 1 vlan_default_pvid 1
+        test "$(cat /sys/class/net/bridge0/bridge/vlan_filtering)" = 1
+        install -D -m 0644 -t /run/systemd/network network/*
+        networkctl reload
+        networkctl reconfigure "$uplink"
+        ;;
+    check)
+        systemctl is-active --quiet "$timer"
+        check_bridge
+        echo "$boot"
+        ;;
+    persist)
+        test "$boot" = "{{ initial_boot }}"
+        check_bridge
+        systemctl is-active --quiet "$timer"
+        install -D -m 0644 -t /etc/systemd/network network/*
+        sync
+        # A fresh timer starts on the next boot, even if SSH never comes up.
+        systemd-run --on-active=4s --unit=emp107-reboot systemctl reboot
+        ;;
+    confirm)
+        test "$boot" != "{{ initial_boot }}"
+        check_bridge
+        systemctl is-active --quiet "$timer"
+        systemctl disable --now "$timer"
+        systemctl is-active --quiet emp107-rescue.service && exit 1
+        echo "Confirmed $boot"
+        ;;
+    revert)
+        for file in network/*; do
+            rm -f "/etc/systemd/network/${file##*/}"
+        done
+        systemctl disable "$timer"
+        sync
+        systemctl reboot --no-block
+        ;;
+    *) exit 2 ;;
+esac

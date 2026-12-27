@@ -1,0 +1,16 @@
+[Match]
+MACAddress={{ uplink_mac }}
+Type=ether
+
+[Network]
+Bridge=bridge0
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[BridgeVLAN]
+# Native traffic is untagged on the cable. The switch assigns it to VLAN 20.
+PVID=1
+EgressUntagged=1
+VLAN=1001
+VLAN=1004
+VLAN=1005

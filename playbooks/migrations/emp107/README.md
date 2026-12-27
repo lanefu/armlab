@@ -1,0 +1,71 @@
+# Hypervisor bridge cutover
+
+Use this once per fresh install, before importing any guests. The original
+NetworkManager hosts are outside this play's scope. Verify the direct DHCP
+seed survives reboot with systemd-networkd enabled and NetworkManager
+disabled. Use a stable physical MAC, a separate management MAC copied from
+the old bridge, and an expected DHCP lease for each. Verify the switch port
+has native VLAN 20 and tagged VLANs 1001, 1004 and 1005. Keep the PXE path
+in local-boot mode throughout both boots.
+
+From the repo root, activate the Ansible environment and use the controller
+SSH agent with root access. Verify the seed SSH host key first. The play
+needs Python 3, iproute2 and ping on the host. Supply the private inputs
+in a local file outside Git with keys `bootstrap_ip`, `uplink_mac`,
+`management_ip` and `management_mac` (lowercase MACs). The hostname must
+match the inventory name.
+
+```sh
+ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook playbooks/migrations/emp107/bridge.yml \
+  -i inventory/hosts.yml -u root --limit "$host" -e "@$private_inputs"
+```
+
+The play arms a 180-second local recovery timer, creates a filtering bridge
+before attaching the uplink and tries the networkd files in /run. Their
+01 prefix takes precedence over the generated netplan networkd seed.
+The controller opens independent SSH connections pinned to the original
+Ed25519 host key. A successful check of the address, route, gateway and
+exact VLAN memberships allows persistence and reboot. The timer starts
+again on boot and is disarmed only after the controller verifies a new
+boot ID and working bridge. Inspect `systemctl status emp107-rescue.timer`
+and `bridge vlan show` after cutover.
+
+If verification fails, wait for the timer to remove the staged persistent
+files and reboot into the original seed. Recheck both DHCP leases before
+using PoE. Review `journalctl -b -1 -u emp107-stage -u emp107-rescue`.
+The timer cannot recover firmware failure or a boot that never reaches
+systemd. For a retry first verify the direct DHCP path, no remaining
+01-armlab files, and an inactive, disabled timer. Archive /etc/emp107 and
+both /etc/systemd/system/emp107-rescue.* units outside those paths, then
+run `systemctl daemon-reload`.
+
+## Guest access ports
+
+The bridge's internal default VLAN 1 maps to **untagged** frames on the
+uplink. The switch classifies these frames as VLAN 20. Only bridge0.1
+has a management address. The bridge self port has no access to lab VLANs.
+Keep the default PVID at 1 because libvirt removes VLAN 1 when assigning
+a tap to a different VLAN. See [Linux bridge VLAN handling](https://github.com/libvirt/libvirt/blob/master/src/util/virnetdevbridge.c)
+and [guest VLAN support](https://libvirt.org/formatdomain.html#setting-vlan-tag-on-supported-network-types).
+
+Verify `virsh -c qemu:///system version --daemon` reports libvirt 11 or
+later. For each archived inactive XML file, prepare and inspect a separate
+copy before defining it. Preserve the original through both migrations.
+
+```sh
+python3 playbooks/migrations/emp107/convert.py "$original" "$prepared"
+virt-xml-validate "$prepared" domain
+```
+
+Ordinary bridge0 NICs stay unchanged. Former bridge1001/1004/1005 NICs
+become individual access ports on bridge0, each with one libvirt VLAN tag.
+The router lab play translates legacy topology names to virt-install
+network arguments on filtering hosts. VLAN 1002 is guest-local only.
+Keep the generic collection and other hosts' bridge-per-VLAN inputs intact.
+
+Check `virsh domiflist` and `bridge vlan show` after each start. Each tap
+must have exactly one PVID marked Egress Untagged, with no VLAN 1 on lab
+taps. Verify guest DHCP and management, BGP and guest-to-guest reachability
+on intended networks, and isolation between VLANs. Check the controller
+and worker checkouts include the updated router provisioning play before
+resuming routed jobs. Run `python tests/test_bridge.py` for offline tests.

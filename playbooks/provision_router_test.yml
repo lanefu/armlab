@@ -40,6 +40,33 @@
           Refusing to provision non-router-lab VM names. Use a router-lab vars
           file with router-test-* or router-peer-* hostnames only.
 
+    - name: Identify the router lab bridge mode
+      ansible.builtin.command: cat /sys/class/net/bridge0/bridge/vlan_filtering
+      register: router_lab_filtering
+      changed_when: false
+      check_mode: false
+
+    - name: Require Linux bridge VLAN support before provisioning
+      ansible.builtin.command: virsh -c qemu:///system version --daemon
+      environment:
+        LC_ALL: C
+      register: router_lab_libvirt
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        router_lab_libvirt.rc != 0 or
+        'Running against daemon:' not in router_lab_libvirt.stdout or
+        (router_lab_libvirt.stdout.split('Running against daemon:')[-1] | trim) is version('11.0.0', '<')
+      when: router_lab_filtering.stdout == '1'
+
+    - name: Assign router lab NICs to access VLANs on single-bridge hosts
+      ansible.builtin.set_fact:
+        router_lab_effective_vms: >-
+          {{ router_lab_effective_vms
+             | map('router_lab_access_ports', router_lab_network_bridge_default,
+                   router_lab_extra_bridge_default) | list }}
+      when: router_lab_filtering.stdout == '1'
+
     - name: remove stale router lab cloud-init seeds
       ansible.builtin.file:
         path: "{{ item.0.machine_folder | default(router_lab_machine_folder_default ~ '/' ~ item.0.hostname) }}/{{ item.1 }}"

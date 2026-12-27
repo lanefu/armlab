@@ -1,0 +1,12 @@
+[Unit]
+Description=Revert the unconfirmed bridge on this boot
+DefaultDependencies=no
+After=local-fs.target
+Before=timers.target
+
+[Timer]
+OnActiveSec=180s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Match]
+Name=bridge0.1
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=ipv6
+IPv6AcceptRA=no
+
+[DHCPv4]
+ClientIdentifier=mac
+Hostname={{ inventory_hostname }}

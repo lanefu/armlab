@@ -1,0 +1,164 @@
+---
+- name: Move one freshly installed hypervisor to bridge0
+  hosts: ronny_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    gateway: 172.17.20.1
+    mac_pattern: '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+    ip_pattern: '^172\.17\.20\.[0-9]{1,3}$'
+    ssh_probe:
+      - ssh
+      - -oBatchMode=yes
+      - -oConnectTimeout=4
+      - -oControlPath=none
+      - -oStrictHostKeyChecking=yes
+      - "-oUserKnownHostsFile={{ known_hosts.path }}"
+      - -oGlobalKnownHostsFile=/dev/null
+      - -oHostKeyAlgorithms=ssh-ed25519
+      - "root@{{ management_ip }}"
+      - /etc/emp107/cutover
+  tasks:
+    - name: Require one explicit host and validated network identities
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname in ['ronny-1', 'ronny-2']
+          - uplink_mac is match(mac_pattern)
+          - management_mac is match(mac_pattern)
+          - management_mac != uplink_mac
+          - management_ip is match(ip_pattern)
+          - gateway is match(ip_pattern)
+          - bootstrap_ip is match(ip_pattern)
+          - bootstrap_ip != management_ip
+          - ansible_host | default(inventory_hostname) == inventory_hostname
+
+    - name: Use the fresh DHCP address until the bridge takes over
+      ansible.builtin.set_fact:
+        ansible_host: "{{ bootstrap_ip }}"
+
+    - name: Check the fresh DHCP path and exclude an existing bridge or guest
+      ansible.builtin.shell: |
+        set -eu
+        test "$(id -u)" = 0
+        test "$(hostname -s)" = "{{ inventory_hostname }}"
+        systemctl is-active --quiet systemd-networkd
+        if systemctl is-active --quiet NetworkManager || systemctl is-enabled --quiet NetworkManager; then exit 1; fi
+        systemctl is-enabled --quiet systemd-networkd
+        test ! -e /sys/class/net/bridge0
+        test ! -e /etc/emp107
+        for f in /{etc,run}/systemd/network/01-armlab-* /etc/systemd/system/emp107-rescue.*; do test ! -e "$f"; done
+        if command -v virsh >/dev/null; then
+            names=$(virsh -c qemu:///system list --all --name)
+            test -z "$names"
+        fi
+        nic=$(ip -o -4 route show default | awk '{print $5}')
+        test "$(cat "/sys/class/net/$nic/address")" = "{{ uplink_mac }}"
+        ip -o -4 addr show dev "$nic" | grep -qF ' inet {{ ansible_host }}/24 '
+        ping -c 1 -W 2 {{ gateway }} >/dev/null
+        echo "$nic"
+        cat /proc/sys/kernel/random/boot_id
+        cat /etc/ssh/ssh_host_ed25519_key.pub
+      args:
+        executable: /bin/bash
+      register: seed
+      changed_when: false
+
+    - name: Record the physical interface and initial boot identity
+      ansible.builtin.set_fact:
+        uplink: "{{ seed.stdout_lines[0] }}"
+        initial_boot: "{{ seed.stdout_lines[1] }}"
+
+    - name: Require a stable identity for reconnects
+      ansible.builtin.assert:
+        that:
+          - initial_boot is match('^[0-9a-f-]{36}$')
+          - seed.stdout_lines[2].startswith('ssh-ed25519 ')
+
+    - name: Prepare a private staging area
+      ansible.builtin.file:
+        path: /etc/emp107/network
+        state: directory
+        mode: '0700'
+
+    - name: Render the bridge and management VLAN
+      ansible.builtin.template:
+        src: "{{ item }}"
+        dest: "/etc/emp107/network/{{ item | basename | splitext | first }}"
+        mode: '0644'
+      with_fileglob: "{{ playbook_dir }}/network/*.j2"
+      register: network_files
+
+    - name: Ensure all networkd units were rendered before proceeding
+      ansible.builtin.assert:
+        that: network_files.results | length == 6
+
+    - name: Install the transaction helper
+      ansible.builtin.template:
+        src: cutover.j2
+        dest: /etc/emp107/cutover
+        mode: '0700'
+        validate: /bin/bash -n %s
+
+    - name: Install local recovery units
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/emp107-{{ item }}"
+        mode: '0644'
+      loop: [rescue.timer, rescue.service]
+
+    - name: Allocate a temporary SSH trust file on the controller
+      ansible.builtin.tempfile:
+        state: file
+      delegate_to: localhost
+      register: known_hosts
+
+    - name: Transition with an independent SSH connection
+      block:
+        - name: Pin the fresh system's SSH public key at the management address
+          ansible.builtin.copy:
+            content: "{{ management_ip }} {{ seed.stdout_lines[2] }}\n"
+            dest: "{{ known_hosts.path }}"
+            mode: '0600'
+          delegate_to: localhost
+
+        - name: Arm automatic reversion now and on the next boot
+          ansible.builtin.systemd_service:
+            name: emp107-rescue.timer
+            enabled: true
+            state: started
+            daemon_reload: true
+
+        - name: Start the temporary bridge after the current session can exit
+          ansible.builtin.command: systemd-run --on-active=5s --unit=emp107-stage /etc/emp107/cutover stage
+
+        - name: Require independent access and exact live VLAN membership
+          ansible.builtin.command:
+            argv: "{{ ssh_probe + ['check'] }}"
+          delegate_to: localhost
+          register: trial
+          changed_when: false
+          until: trial.rc == 0 and initial_boot in trial.stdout_lines
+          retries: 20
+          delay: 3
+
+        - name: Persist the verified configuration and reboot under timer protection
+          ansible.builtin.command:
+            argv: "{{ ssh_probe + ['persist'] }}"
+          delegate_to: localhost
+
+        - name: Recheck from the controller on a new boot before cancelling recovery
+          ansible.builtin.command:
+            argv: "{{ ssh_probe + ['confirm'] }}"
+          delegate_to: localhost
+          register: confirmation
+          until: confirmation.rc == 0
+          retries: 45
+          delay: 4
+      always:
+        - name: Remove temporary host key file
+          ansible.builtin.file:
+            path: "{{ known_hosts.path }}"
+            state: absent
+          delegate_to: localhost
