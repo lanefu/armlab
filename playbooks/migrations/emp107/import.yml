@@ -1,0 +1,61 @@
+---
+- name: Prepare and import one cold archived hypervisor on Debian Sid
+  hosts: ronny_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require an explicit single target and an independent restore receipt
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname in ['ronny-1', 'ronny-2']
+          - data_uuid is match('^[0-9a-f-]{36}$')
+          - manifest_sha256 is match('^[0-9a-f]{64}$')
+    - name: Verify mounted data, manifest receipt and native thermal control before package changes
+      ansible.builtin.script:
+        cmd: "import_host.py check {{ inventory_hostname }} {{ data_uuid }} {{ manifest_sha256 }}"
+        executable: python3
+      changed_when: false
+    - name: Install current arm64 virtualization packages without auto-start
+      ansible.builtin.apt:
+        name:
+          - libvirt-daemon-system
+          - libvirt-clients
+          - libvirt-daemon-config-network
+          - qemu-system-arm
+          - qemu-utils
+          - qemu-efi-aarch64
+          - virtinst
+          - libxml2-utils
+          - dnsmasq-base
+          - xfsprogs
+          - cockpit
+          - cockpit-machines
+        update_cache: true
+        install_recommends: false
+        policy_rc_d: 101
+        state: present
+    - name: Install migration converter and import helper in the private stage
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/mnt/cheapo/.emp107/{{ item }}"
+        mode: '0700'
+      loop:
+        - convert.py
+        - import_host.py
+    - name: Import verified paths and define archived guests while inactive
+      ansible.builtin.command:
+        argv:
+          - python3
+          - /mnt/cheapo/.emp107/import_host.py
+          - import
+          - "{{ inventory_hostname }}"
+          - "{{ data_uuid }}"
+          - "{{ manifest_sha256 }}"
+    - name: Report the inactive definitions for review before startup
+      ansible.builtin.command: virsh -c qemu:///system list --all
+      register: definitions
+      changed_when: false
+    - ansible.builtin.debug:
+        var: definitions.stdout_lines

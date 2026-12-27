@@ -69,3 +69,82 @@ taps. Verify guest DHCP and management, BGP and guest-to-guest reachability
 on intended networks, and isolation between VLANs. Check the controller
 and worker checkouts include the updated router provisioning play before
 resuming routed jobs. Run `python tests/test_bridge.py` for offline tests.
+
+## Cold VM restore
+
+Run the Control archive receiver first. Verify the installed root is Sid,
+the data UUID matches the Tinkerbell receipt, and the bridge cutover is
+confirmed on a new boot. Use the management address and its verified SSH
+key. The archive manifest digest must come from the earlier independently
+verified NAS backup. Pass it and the data UUID privately:
+
+```sh
+ansible-playbook playbooks/migrations/emp107/import.yml \
+  -i inventory/hosts.yml -u root --limit "$host" \
+  -e "data_uuid=$data_uuid manifest_sha256=$manifest_sha256"
+```
+
+The import rechecks every archived regular file (including relocated data),
+the old host NVMe serial, the UUID-mounted XFS filesystem and its fstab
+entry. It also requires /dev/kvm and a kernel-managed pwm-fan cooling device
+attached to an enabled thermal zone. The old vendor fan-control executable
+assumes specific sysfs paths and disables native thermal control. Review
+the new driver's cooling states and temperatures under load before
+accepting guest operation. If the kernel lacks a functioning cooling
+device, finish board cooling first. Keep the archived source and binary
+available privately.
+
+The play installs current Sid QEMU/libvirt and Cockpit, verifies QEMU
+machine compatibility and libvirt VLAN support, and creates persistent
+bind mounts for the original libvirt boot, image and NVRAM paths. These
+mounts require the data filesystem and libvirtd requires them. It retains
+the archived firmware under the persistent data filesystem for the old
+VMs, so package upgrades can independently maintain current firmware for
+new guests. It validates the cold QCOW2 chains and inactive domain XML,
+recreates pool UUIDs and the inactive default network, and redefines the
+clammy-ng-test external snapshot using converted embedded domain XML.
+The original and prepared XML remain in the root-only private stage.
+On ronny-1 it restores the empty routed Spot registry. Both hosts keep
+seed SSH authorization and previous authorized keys.
+
+A partially failed import leaves its staging and definitions for
+inspection. Keep the VM data filesystem and off-host archive intact.
+Review existing bind mounts, fstab, daemon state and any partial definitions
+before retrying. For a later planned OS refresh, keep the data partition
+and these persistent paths and record fresh cold definitions and hashes,
+then apply only the required package, mount and metadata reconciliation.
+The one-time importer expects a fresh OS and an unused persistent
+libvirt directory.
+
+Package-default NFS and Samba had no custom exports on either source
+host, Podman had no containers, and neither had libvirt hooks. The staged
+old host files remain available for selective recovery. Do not copy
+NetworkManager, vendor thermal services, fstab, or other old system
+configuration over the confirmed Sid configuration. The new SSH host
+keys are the provisioned identity verified by the bridge cutover. Review
+the archive's old host key fingerprints and any client pins privately,
+updating trust deliberately where needed.
+
+### Start and acceptance
+
+The importer leaves every guest off with no domain autostart, including
+clammy-ng-test. Review the archived autostart list and each prepared XML
+as root, then start guests one at a time in the order selected for the
+Armlab recovery. After confirming each guest, restore its historical
+autostart:
+
+```sh
+virsh start "$guest"
+# Verify guest DHCP, network and application readiness from the controller.
+grep -Fx "$guest" /mnt/cheapo/.emp107/metadata/autostart.txt
+virsh autostart "$guest"
+```
+
+Leave clammy-ng-test off and non-autostart. Verify `virsh list --all`,
+`virsh list --all --autostart`, pool list, network state, original MACs,
+and `virsh snapshot-current clammy-ng-test --name` on ronny-1. Reboot
+with the same local-boot provisioning reservation after application
+recovery, check all persistent mounts, and confirm historical autostart
+and thermal behavior. Run the bridge guest checks above, then validate
+the controller's routed Spot registry and a controlled routed lab
+lifecycle on ronny-1 before resuming production Spot work.
