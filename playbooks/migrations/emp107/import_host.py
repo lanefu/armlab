@@ -136,6 +136,32 @@ def write_xml(path, root):
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def register_firmware():
+    # Keep firmware="efi" and its enrolled-key and Secure Boot constraints.
+    # Libvirt also matches explicit pflash paths against QEMU descriptors.
+    # Sort after the distribution descriptors so new domains prefer Sid.
+    directory = Path("/etc/qemu/firmware")
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o755)
+    for name in ("40-edk2-aarch64-secure-enrolled.json", "50-edk2-aarch64-secure.json",
+                 "60-edk2-aarch64.json"):
+        spec = json.loads((Path("/usr/share/qemu/firmware") / name).read_text())
+        for role in ("executable", "nvram-template"):
+            item = spec["mapping"][role]
+            original = Path(item["filename"])
+            require(original.parent == Path("/usr/share/AAVMF") and item["format"] == "raw",
+                    "Review changed distribution firmware mapping")
+            archived = PERSISTENT / "firmware" / original.name
+            require(archived.resolve().parent == PERSISTENT / "firmware"
+                    and archived.stat().st_size == 64 * 2**20, "Unexpected archived firmware")
+            item["filename"] = str(archived)
+        spec["description"] += " (EMP-107 archived)"
+        destination = directory / ("99-emp107-" + name)
+        with destination.open("x") as output:
+            json.dump(spec, output, indent=2)
+        destination.chmod(0o644)
+
+
 def import_guests(profile):
     require("virt-10.0" in run("qemu-system-aarch64", "-machine", "help"), "QEMU lacks historical machine type")
     version = virsh("version", "--daemon")
@@ -174,6 +200,11 @@ def import_guests(profile):
         virsh("pool-define", str(META / ("pool-" + name + ".xml")))
         virsh("pool-start", name)
         virsh("pool-autostart", name)
+    define_guests(profile)
+
+
+def define_guests(profile):
+    prepared = STAGE / "prepared"
     for name, expected in profile["domains"].items():
         virsh("define", "--validate", str(prepared / (name + ".xml")))
         require(virsh("domuuid", name) == expected, "Defined UUID changed")
@@ -199,8 +230,13 @@ def import_host(host, profile):
     # Keep Debian package-created daemon stopped until persistent paths are mounted.
     require(not Path("/run/libvirt/libvirt-sock").exists(), "Libvirt socket exists; inspect before import")
     bind_storage()
+    register_firmware()
     run("systemctl", "enable", "--now", "libvirtd.service")
     import_guests(profile)
+    restore_automation(host)
+
+
+def restore_automation(host):
     if host == "ronny-1":
         registry = STAGE / "var/lib/empire-control/routed-spot"
         state = json.loads((registry / "leases.json").read_text())

@@ -23,6 +23,9 @@ ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook playbooks/migrations/emp107/brid
 The play arms a 180-second local recovery timer, creates a filtering bridge
 before attaching the uplink and tries the networkd files in /run. Their
 01 prefix takes precedence over the generated netplan networkd seed.
+Networkd creates bridge0 and bridge0.1 before
+the uplink is attached. Creating the bridge separately with ip link can
+leave networkd unable to attach ports after a File exists error.
 The controller opens independent SSH connections pinned to the original
 Ed25519 host key. A successful check of the address, route, gateway and
 exact VLAN memberships allows persistence and reboot. The timer starts
@@ -100,7 +103,11 @@ bind mounts for the original libvirt boot, image and NVRAM paths. These
 mounts require the data filesystem and libvirtd requires them. It retains
 the archived firmware under the persistent data filesystem for the old
 VMs, so package upgrades can independently maintain current firmware for
-new guests. It validates the cold QCOW2 chains and inactive domain XML,
+new guests. On Sid, explicit pflash paths must match the QEMU descriptors
+when XML requests automatic EFI selection. The importer registers low-priority
+99-emp107 descriptors under /etc/qemu/firmware using the archived paths,
+preserving Secure Boot and enrolled-key constraints. Retain those descriptors
+or regenerate them on an OS refresh. It validates the cold QCOW2 chains and inactive domain XML,
 recreates pool UUIDs and the inactive default network, and redefines the
 clammy-ng-test external snapshot using converted embedded domain XML.
 The original and prepared XML remain in the root-only private stage.
