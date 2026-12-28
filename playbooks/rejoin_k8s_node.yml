@@ -1,0 +1,135 @@
+---
+# Join one freshly recreated Armlab VM to the surviving cluster.
+# Run with --limit <target> and explicit armlab_rejoin_target and armlab_join_server.
+- name: Join one fresh Armlab node to an existing cluster
+  hosts: k3s_nodes
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+  serial: 1
+  vars:
+    join_is_server: "{{ k3s_control_node | default(false) | bool }}"
+    join_service: "{{ 'k3s' if join_is_server else 'k3s-agent' }}"
+    join_endpoint: "https://{{ armlab_join_server }}:6443"
+  pre_tasks:
+    - name: Require one explicit target and a different surviving server
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == armlab_rejoin_target
+          - ansible_hostname == inventory_hostname
+          - armlab_join_server in groups['k3s_nodes']
+          - hostvars[armlab_join_server].k3s_control_node | default(false) | bool
+          - armlab_join_server != inventory_hostname
+          - ansible_architecture == 'aarch64'
+    - name: Verify the surviving API and expected cluster identity
+      ansible.builtin.command: k3s kubectl get namespace kube-system -o jsonpath={.metadata.uid}
+      delegate_to: "{{ armlab_join_server }}"
+      changed_when: false
+      register: cluster_identity
+    - name: Refuse a different cluster
+      ansible.builtin.assert:
+        that:
+          - cluster_identity.stdout == armlab_expected_cluster_uid
+    - name: Check target node identity is absent
+      ansible.builtin.command: >-
+        k3s kubectl get node {{ inventory_hostname }} --ignore-not-found -o name
+      delegate_to: "{{ armlab_join_server }}"
+      changed_when: false
+      register: old_node
+    - name: Check old registration secret is absent
+      ansible.builtin.command: >-
+        k3s kubectl -n kube-system get secret {{ inventory_hostname }}.node-password.k3s --ignore-not-found -o name
+      delegate_to: "{{ armlab_join_server }}"
+      changed_when: false
+      register: old_password
+    - name: Check for stale local K3s state
+      ansible.builtin.stat:
+        path: /var/lib/rancher/k3s
+      register: local_state
+    - name: Require a fresh guest and retired identity
+      ansible.builtin.assert:
+        that:
+          - old_node.stdout == ''
+          - old_password.stdout == ''
+          - not local_state.stat.exists
+    - name: Read exact running version on surviving server
+      ansible.builtin.command: k3s --version
+      delegate_to: "{{ armlab_join_server }}"
+      changed_when: false
+      register: surviving_version
+    - name: Pin version to survivor
+      ansible.builtin.set_fact:
+        join_version: "{{ surviving_version.stdout_lines[0].split()[2] }}"
+    - name: Validate version format
+      ansible.builtin.assert:
+        that:
+          - join_version is match('^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$')
+    - name: Read join token on survivor
+      ansible.builtin.slurp:
+        src: "{{ '/var/lib/rancher/k3s/server/token' if join_is_server else '/var/lib/rancher/k3s/server/agent-token' }}"
+      delegate_to: "{{ armlab_join_server }}"
+      register: join_token
+      no_log: true
+    - name: Create private configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: '0700'
+    - name: Write protected token file
+      ansible.builtin.copy:
+        content: "{{ join_token.content | b64decode | trim }}\n"
+        dest: /etc/rancher/k3s/join-token
+        mode: '0600'
+      no_log: true
+    - name: Render join-only config matching existing Armlab flags
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        mode: '0600'
+        content: |
+          server: {{ join_endpoint }}
+          token-file: /etc/rancher/k3s/join-token
+          node-label:
+            - bgp-node=true
+          {% if join_is_server %}
+          cluster-cidr: 10.0.0.0/8
+          kube-controller-manager-arg:
+            - allocate-node-cidrs=false
+          tls-san:
+            - 172.17.20.40
+          disable:
+            - traefik
+            - servicelb
+            - gateway-api-crd
+          flannel-backend: none
+          {% endif %}
+    - name: Apply existing Armlab inotify tuning
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-armlab-k3s.conf
+        mode: '0644'
+        content: |
+          fs.inotify.max_user_instances=8192
+          fs.inotify.max_user_watches=524288
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+  tasks:
+    - name: Retrieve standard K3s installer
+      ansible.builtin.get_url:
+        url: https://get.k3s.io
+        dest: /tmp/armlab-k3s-install.sh
+        mode: '0700'
+    - name: Install pinned K3s with explicit server or agent mode
+      ansible.builtin.command: /bin/sh /tmp/armlab-k3s-install.sh
+      environment:
+        INSTALL_K3S_VERSION: "{{ join_version }}"
+        INSTALL_K3S_EXEC: "{{ 'server' if join_is_server else 'agent' }}"
+    - name: Confirm service is running
+      ansible.builtin.systemd:
+        name: "{{ join_service }}"
+        enabled: true
+        state: started
+    - name: Wait for new node in original cluster
+      ansible.builtin.command: >-
+        k3s kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=300s
+      delegate_to: "{{ armlab_join_server }}"
+      changed_when: false

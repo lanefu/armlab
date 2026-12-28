@@ -1,0 +1,122 @@
+---
+# Prepare one freshly provisioned Armbian hypervisor after bridge cutover.
+- name: Prepare one fresh Armlab hypervisor
+  hosts: ronny_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    data_root: /mnt/cheapo
+    libvirt_bind_paths:
+      - boot
+      - images
+      - qemu/nvram
+    guest_pools:
+      - {name: images, path: /mnt/cheapo/images}
+      - {name: machines, path: /mnt/cheapo/machines}
+      - {name: ktest, path: /mnt/cheapo/machines/ktest}
+      - {name: router_lab, path: /mnt/cheapo/machines/router_lab}
+  tasks:
+    - name: Require one exact enrolled hypervisor and data UUID
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == hypervisor_target
+          - hypervisor_data_uuid is match('^[0-9a-f-]{36}$')
+          - hypervisor_nvme_serial is match('^[A-Za-z0-9._-]+$')
+    - name: Verify disk, network bridge, KVM and native fan before changes
+      ansible.builtin.shell: |
+        set -eu
+        test "$(hostname -s)" = '{{ hypervisor_target }}'
+        test "$(cat /sys/class/nvme/nvme0/serial | xargs)" = '{{ hypervisor_nvme_serial }}'
+        test "$(findmnt -n -o FSTYPE,UUID -M {{ data_root }} | xargs)" = 'xfs {{ hypervisor_data_uuid }}'
+        test "$(lsblk -no PKNAME "$(findmnt -n -o SOURCE -M {{ data_root }})")" = nvme0n1
+        grep -Eq '^UUID={{ hypervisor_data_uuid }}[[:space:]]+/mnt/cheapo[[:space:]]+xfs[[:space:]]' /etc/fstab
+        test "$(cat /sys/class/net/bridge0/bridge/vlan_filtering)" = 1
+        test -c /dev/kvm
+        grep -qx pwm-fan /sys/class/thermal/cooling_device*/type
+      changed_when: false
+    - name: Install current ARM virtualization packages without auto-start
+      ansible.builtin.apt:
+        name:
+          - libvirt-daemon-system
+          - libvirt-clients
+          - python3-libvirt
+          - python3-lxml
+          - libvirt-daemon-config-network
+          - qemu-system-arm
+          - qemu-utils
+          - qemu-efi-aarch64
+          - virtinst
+          - libxml2-utils
+          - dnsmasq-base
+          - xfsprogs
+          - cockpit
+          - cockpit-machines
+        update_cache: true
+        cache_valid_time: 3600
+        install_recommends: false
+        policy_rc_d: 101
+        state: present
+    - name: Create persistent libvirt and machine directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: "{{ guest_pools | map(attribute='path') | list + ['/mnt/cheapo/libvirt/boot', '/mnt/cheapo/libvirt/images', '/mnt/cheapo/libvirt/qemu/nvram'] }}"
+    - name: Persist libvirt storage paths on new XFS filesystem
+      ansible.posix.mount:
+        src: "{{ data_root }}/libvirt/{{ item }}"
+        path: "/var/lib/libvirt/{{ item }}"
+        fstype: none
+        opts: bind,x-systemd.requires-mounts-for=/mnt/cheapo
+        state: mounted
+      loop: "{{ libvirt_bind_paths }}"
+    - name: Guard libvirt startup on data mount
+      ansible.builtin.file:
+        path: /etc/systemd/system/libvirtd.service.d
+        state: directory
+        mode: '0755'
+    - name: Require persistent mounts before libvirt starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/libvirtd.service.d/armlab-storage.conf
+        mode: '0644'
+        content: |
+          [Unit]
+          RequiresMountsFor=/mnt/cheapo /var/lib/libvirt/boot /var/lib/libvirt/images /var/lib/libvirt/qemu/nvram
+    - name: Enable libvirt service
+      ansible.builtin.systemd:
+        name: libvirtd
+        enabled: true
+        state: started
+        daemon_reload: true
+    - name: List existing storage pools
+      ansible.builtin.command: virsh -c qemu:///system pool-list --all --name
+      changed_when: false
+      register: pools
+    - name: Define missing directory pools
+      ansible.builtin.command: >-
+        virsh -c qemu:///system pool-define-as {{ item.name }} dir --target {{ item.path }}
+      loop: "{{ guest_pools }}"
+      when: item.name not in pools.stdout_lines
+    - name: Enable pool autostart
+      ansible.builtin.command: virsh -c qemu:///system pool-autostart {{ item.name }}
+      loop: "{{ guest_pools }}"
+      changed_when: false
+    - name: List active pools
+      ansible.builtin.command: virsh -c qemu:///system pool-list --name
+      changed_when: false
+      register: active_pools
+    - name: Start inactive directory pools
+      ansible.builtin.command: virsh -c qemu:///system pool-start {{ item.name }}
+      loop: "{{ guest_pools }}"
+      when: item.name not in active_pools.stdout_lines
+    - name: Ensure base Debian image exists via established source
+      ansible.builtin.get_url:
+        url: https://cloud.debian.org/images/cloud/trixie/daily/latest/debian-13-generic-arm64-daily.qcow2
+        dest: /mnt/cheapo/images/debian-13-generic-arm64-daily.qcow2
+        mode: '0640'
+        force: false
+    - name: Verify base QCOW2
+      ansible.builtin.command: qemu-img check /mnt/cheapo/images/debian-13-generic-arm64-daily.qcow2
+      changed_when: false
