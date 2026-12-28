@@ -9,6 +9,13 @@ FLUX_CONFIG=armlab_flux.conf
 export ANSIBLE_INVENTORY=inventory/hosts.yml
 export VIP INTERFACE
 
+# A retired cluster has no bootstrap target until its next inventory is configured.
+control_hosts=$(ansible "k3s_nodes:&${CONTROL_NODE}" --list-hosts)
+if ! grep -Fxq "    ${CONTROL_NODE}" <<< "${control_hosts}"; then
+  echo "Armlab has no configured bootstrap control node (${CONTROL_NODE}); configure the K3s inventory first." >&2
+  exit 1
+fi
+
 echo forget about all those old hosts
 for host in ksmall-1 ksmall-2 ksmall-3 kmedium-1 kmedium-2 kmedium-3; do
   ssh-keygen -R ${host}
