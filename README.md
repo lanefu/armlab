@@ -24,6 +24,22 @@ ansible-galaxy install -r requirements.yml
 ansible-galaxy install -r requirements-armlab.yml
 ```
 
+### manage the mini-rack Donnys
+
+The `donny_nodes` inventory group contains the four bare-metal ROCK 5Bs
+on VLAN 27. They are available for ordinary Ansible management independently
+of the VM and Kubernetes groups.
+
+```sh
+ansible -i inventory/hosts.yml donny_nodes -m ping
+ansible -i inventory/hosts.yml donny_nodes -m setup -a 'filter=ansible_kernel'
+```
+
+The group uses root's issued SSH keys and the approved per-host public pins
+under `~/GIT/EMPIRE/home_infra/inventory/`. Override `donny_known_hosts_dir`
+if that checkout lives elsewhere. On the enrolled Odroid, pass
+`--private-key ~/.ssh/empire_worker_admin` when using its worker identity.
+
 ## playbooks
 
 ### cockpit_vmhost.yml
