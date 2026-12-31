@@ -46,7 +46,7 @@
             - 1.1.1.1
             - 8.8.8.8
         - name: lan
-          match_mac: 52:54:00:e6:22:c7
+          match_mac: "52:58:00:29:21:01"
           set_name: lan
           addresses:
             - 192.168.103.1/24
@@ -61,6 +61,10 @@
     - name: render the router lab cloud-init network config
       ansible.builtin.set_fact:
         router_lab_cloud_init_network_config: "{{ lookup('template', expected_cloud_init_network_config_path) }}"
+
+    - name: parse the rendered router lab cloud-init network config
+      ansible.builtin.set_fact:
+        router_lab_parsed_network_config: "{{ router_lab_cloud_init_network_config | from_yaml }}"
 
     - name: verify the router lab cloud-init user-data
       ansible.builtin.assert:
@@ -78,7 +82,8 @@
           - "'network:' in router_lab_cloud_init_network_config"
           - "'wan:' in router_lab_cloud_init_network_config"
           - "'match:' in router_lab_cloud_init_network_config"
-          - "'macaddress: 52:58:00:54:b0:ab' in router_lab_cloud_init_network_config"
+          - router_lab_parsed_network_config.network.ethernets.wan.match.macaddress is string
+          - router_lab_parsed_network_config.network.ethernets.wan.match.macaddress == router_lab_vm.cloud_init_networks[0].match_mac
           - "'set-name: wan' in router_lab_cloud_init_network_config"
           - "'172.17.20.90/24' in router_lab_cloud_init_network_config"
           - "'routes:' in router_lab_cloud_init_network_config"
@@ -88,7 +93,8 @@
           - "'1.1.1.1' in router_lab_cloud_init_network_config"
           - "'8.8.8.8' in router_lab_cloud_init_network_config"
           - "'lan:' in router_lab_cloud_init_network_config"
-          - "'macaddress: 52:54:00:e6:22:c7' in router_lab_cloud_init_network_config"
+          - router_lab_parsed_network_config.network.ethernets.lan.match.macaddress is string
+          - router_lab_parsed_network_config.network.ethernets.lan.match.macaddress == router_lab_vm.cloud_init_networks[1].match_mac
           - "'set-name: lan' in router_lab_cloud_init_network_config"
           - "'192.168.103.1/24' in router_lab_cloud_init_network_config"
           - "'enp1s0:' not in router_lab_cloud_init_network_config"

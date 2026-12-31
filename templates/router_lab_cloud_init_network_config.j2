@@ -6,7 +6,7 @@ network:
     {{ nic.name }}:
 {% if nic.match_mac is defined %}
       match:
-        macaddress: {{ nic.match_mac }}
+        macaddress: {{ nic.match_mac | to_json }}
 {% elif nic.match_name is defined %}
       match:
         name: {{ nic.match_name }}
